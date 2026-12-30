@@ -1,0 +1,73 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function own(uid) { return signedIn() && request.auth.uid == uid; }
+    function manager(networkId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/networks/$(networkId)/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/networks/$(networkId)/members/$(request.auth.uid)).data.role in ['owner','admin'];
+    }
+    match /users/{uid} {
+      allow get: if own(uid);
+      allow list, delete: if false;
+      allow create: if own(uid)
+        && request.resource.data.keys().hasOnly(['displayName','email','createdAt','preferences'])
+        && request.resource.data.createdAt == request.time;
+      allow update: if own(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName','preferences']);
+      match /sessions/{sessionId} {
+        allow get, list: if own(uid);
+        allow write: if false;
+      }
+    }
+    match /stations/{stationId} {
+      allow read: if true;
+      allow create: if signedIn()
+        && request.resource.data.networkId is string
+        && manager(request.resource.data.networkId)
+        && request.resource.data.keys().hasOnly(['name','networkId','address','lat','lng','connectors','openHours','status']);
+      allow update: if manager(resource.data.networkId)
+        && request.resource.data.networkId == resource.data.networkId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','address','lat','lng','connectors','openHours','status']);
+      allow delete: if false;
+    }
+    match /networks/{networkId} {
+      allow get: if manager(networkId);
+      allow list, write: if false;
+      match /members/{uid} {
+        allow get: if own(uid) || manager(networkId);
+        allow list: if manager(networkId);
+        allow write: if false;
+      }
+      match /finance/{txId} {
+        allow get, list: if manager(networkId);
+        allow write: if false;
+      }
+    }
+    match /incidents/{incidentId} {
+      allow get, list: if signedIn()
+        && (resource.data.reporterUid == request.auth.uid || manager(resource.data.networkId));
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['reporterUid','stationId','connectorId','networkId','category','message','status','createdAt'])
+        && request.resource.data.keys().hasAll(['reporterUid','stationId','connectorId','networkId','category','message','status','createdAt'])
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.stationId is string
+        && request.resource.data.connectorId is string
+        && request.resource.data.category in ['no_connection','damaged_cable','app_error','other']
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 1000
+        && request.resource.data.status == 'open'
+        && request.resource.data.createdAt == request.time
+        && get(/databases/$(database)/documents/stations/$(request.resource.data.stationId)).data.networkId == request.resource.data.networkId;
+      allow update: if manager(resource.data.networkId)
+        && request.resource.data.reporterUid == resource.data.reporterUid
+        && request.resource.data.networkId == resource.data.networkId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','updatedAt','resolutionNote','assignedTechnicianUid'])
+        && request.resource.data.status in ['open','triage','maintenance','resolved']
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
